@@ -1,0 +1,410 @@
+export const frontmatter = {
+  title: "How to turn a dying Android phone into a GPU gateway (and why your hostel's power grid has the final say)",
+  date: '2026-12-20',
+  summary: 'An old Sony Xperia on a charger, running Tailscale and an SSH server, so a laptop in another city can reach a campus-only H100 server. Plus everything that went wrong.',
+  tags: ['android', 'ssh', 'tailscale', 'termux', 'homelab'],
+}
+
+A write-up of a real build: an old Sony Xperia, running Android 7 with a barely working screen, left on a charger on campus so that a laptop anywhere in the world can SSH into a university H100 GPU server that only answers on campus Wi-Fi.
+
+![A Sony Xperia showing a Termux terminal, plugged into a cable](./xperia-gateway.jpg)
+
+*The star of the show. Note the `pgrep sshd` returning a process ID, which is the most satisfying output in this entire post.*
+
+> A note on how this was made: I built it with AI assistance (Claude). The hardware, the testing and the debugging were mine.
+
+## The one-paragraph version
+
+The university's GPU server can only be reached from campus Wi-Fi. I was about to travel. A laptop cannot sit on campus Wi-Fi from another city, but an old phone can. So an old Android phone was left on a charger on campus, running a private VPN (Tailscale) and an SSH server (inside Termux). The laptop connects to the phone over the VPN, and the phone passes the SSH connection on to the GPU server. One command, `ssh gpu`, does the whole hop. A small script on the phone also logs it back in whenever the campus Wi-Fi decides that five hours of internet is enough for anyone.
+
+**Permission note:** my professor had spoken to the IT department before any of this started. Relaying access into a campus network without that kind of approval is a good way to meet your IT department earlier than planned.
+
+## Why bother
+
+- The research project runs on a shared server with two NVIDIA H100 NVL GPUs.
+- The server accepts SSH only from the campus network.
+- The campus Wi-Fi sits behind a firewall with a captive portal (a login page) and a session that lasts roughly five hours.
+- I was leaving campus for winter break, and the GPUs were not.
+- The IT contact who could whitelist the phone's hardware address (a MAC address, which would have made the login page disappear) was out of office. So the login had to be automated instead.
+
+## What you need
+
+**Hardware**
+
+- An old Android phone you no longer need. Here: a Sony Xperia (model G3312), Android 7, 64-bit ARM, 320 dpi, screen barely functional.
+- A USB data cable (not a charge-only one, which looks identical and wastes an evening).
+- A laptop. Here: Ubuntu.
+- A wall charger and somewhere safe, hard and open to leave the phone.
+
+**Software and accounts**
+
+- [Tailscale](https://tailscale.com): a free-for-personal-use mesh VPN. One account, used on both devices.
+- [Termux](https://termux.dev): a Linux terminal for Android, from [F-Droid](https://f-droid.org).
+- Termux:Boot: a Termux add-on that runs scripts when the phone starts.
+- [scrcpy](https://github.com/Genymobile/scrcpy): shows and controls an Android screen from a laptop over USB.
+- `adb` (Android Debug Bridge), OpenSSH, `curl`.
+
+## How you can build it
+
+Placeholders used below:
+
+| Placeholder | Meaning |
+| --- | --- |
+| `PHONE_USER` | The username Termux gives you (it looks like `u0_a123`) |
+| `PHONE_TS_IP` | The phone's Tailscale address, shown in the Tailscale app |
+| `GPU_HOST` | The server's campus address |
+| `GPU_USER` | Your account on the server |
+
+### 1. Get permission
+
+Before touching anything: talk to the professor and the IT department. It is quick, it is free, and it is the only step that cannot be undone later.
+
+### 2. Set up the laptop
+
+```bash
+sudo apt update
+sudo apt install adb openssh-client curl
+sudo snap install scrcpy
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+```
+
+`tailscale up` prints a link. Open it and sign in. Remember which account you used, because the phone needs the same one.
+
+### 3. Take control of a phone whose screen has given up
+
+If the screen barely works, you can still use the phone from the laptop.
+
+1. On the phone, open **Settings, About phone** and tap **Build number** seven times. This unlocks Developer options. Android finds this hilarious.
+2. In **Developer options**, turn on **USB debugging**.
+3. Plug the phone into the laptop with a data cable and run `adb devices`.
+4. If it says `unauthorized`, unlock the phone, tick **Always allow from this computer** and tap **Allow** on the prompt. Replug if no prompt appears.
+5. Run `SNAP_LAUNCHER_NOTICE_ENABLED=false scrcpy`. The phone's screen now appears on the laptop, and the laptop's mouse and keyboard control it.
+
+Small things you may meet:
+
+- A pop-up complaining about a "joystick" interface is scrcpy mentioning gamepad mode. Ignore it. Press Enter.
+- Pasting into the phone from the laptop does not always work. Type short commands by hand, or use Ctrl+Shift+V in the scrcpy window. Once SSH works, do everything else from the laptop, where pasting behaves.
+
+### 4. Install Tailscale on a phone that is too old for it
+
+The Play Store will not list Tailscale for this phone. It does not say why. The reason is that current Tailscale needs Android 8 and this phone runs Android 7. Play Store hides what it thinks you cannot run.
+
+The way around it is an older Tailscale (version 1.36.1, from early 2023) from APKMirror, installed over USB.
+
+1. Download the 1.36.1 build from APKMirror to the laptop. It arrives as an `.apkm` file, which is a zip of several APK pieces rather than one APK, so `adb install` will not accept it. Being wary of a random APK is a reasonable instinct, and APKMirror checks signatures against the original developer.
+2. Make a folder and unzip it there: `unzip the-file.apkm`. You get `base.apk` plus a pile of `split_config.*.apk` files.
+3. Ask the phone what it needs: `adb shell getprop ro.product.cpu.abi` (here: `arm64-v8a`) and `adb shell getprop ro.sf.lcd_density` (here: `320`, which is `xhdpi`).
+4. Install only the matching pieces:
+
+   ```bash
+   adb install-multiple base.apk split_config.arm64_v8a.apk split_config.xhdpi.apk
+   ```
+
+5. The first attempt printed `failed to finalize session` with no reason. The second said `INSTALL_FAILED_ALREADY_EXISTS`. The first had worked after all. Confirm with `adb shell pm list packages | grep tailscale`.
+6. Open Tailscale in the scrcpy window, sign in with the same account as the laptop and accept the VPN request.
+7. On the laptop, `tailscale status` should now list the phone with a `100.x.x.x` address.
+
+Old software on a network-facing phone is a trade-off, covered in "Security, honestly" below.
+
+### 5. Install Termux (and discover the web filter)
+
+Termux comes from F-Droid, not the Play Store. The campus filter classes F-Droid as "Freeware and Software Downloads" and blocks it, with a page that says so very politely. The workaround is to download on the laptop and install over USB.
+
+1. On the laptop, open the Termux page on F-Droid and download the version marked **suggested** (0.118.3 here). It supports Android 7 and up. Skip the beta versions.
+2. Do the same for **Termux:Boot** (0.8.1 here).
+3. Install both:
+
+   ```bash
+   adb install ~/Downloads/com.termux_*.apk
+   adb install ~/Downloads/com.termux.boot_*.apk
+   ```
+
+4. On the phone, open **Termux:Boot** once (the add-on does nothing until it has been opened), then open **Termux**.
+
+A gotcha: paste one F-Droid link at a time. Two links pasted together make a very convincing 404.
+
+### 6. Turn the phone into an SSH server
+
+Inside Termux:
+
+```bash
+pkg update
+pkg upgrade
+pkg install openssh
+passwd
+whoami
+termux-wake-lock
+sshd
+```
+
+- During `pkg upgrade`, it asks a few times whether to replace config files. Press **Enter** each time to keep the current version.
+- `passwd` sets a temporary password. `whoami` prints `PHONE_USER`.
+- `termux-wake-lock` stops Android from putting Termux to sleep.
+- Termux's SSH server listens on **port 8022**, not 22.
+- `sshd` prints nothing when it starts. That is success.
+
+From the laptop, the first test is:
+
+```bash
+ssh -p 8022 PHONE_USER@PHONE_TS_IP
+```
+
+### 7. Swap the password for a key
+
+```bash
+ssh-keygen -t ed25519
+ssh-copy-id -p 8022 PHONE_USER@PHONE_TS_IP
+ssh -p 8022 PHONE_USER@PHONE_TS_IP
+```
+
+The last command should log in without asking for the phone's password. Once it does, turn passwords off on the phone:
+
+```bash
+echo "PasswordAuthentication no" >> $PREFIX/etc/ssh/sshd_config
+```
+
+Then restart the SSH server. **Do not** do it with `pkill sshd; sshd` from inside an SSH session. That kills the server carrying your own connection, so the `sshd` that follows never runs, and you get locked out with a `Connection refused`. The reliable ways are to restart `sshd` from the phone itself (scrcpy), or to reboot the phone.
+
+Adding a passphrase to the laptop's key (`ssh-keygen -p -f ~/.ssh/id_ed25519`) is a good idea, since the same key now opens several doors.
+
+### 8. Make it start by itself
+
+A phone that needs a human after every restart is a very expensive paperweight. In Termux:
+
+```bash
+mkdir -p ~/.termux/boot
+printf '#!/data/data/com.termux/files/usr/bin/sh\ntermux-wake-lock\nsshd\n' > ~/.termux/boot/start-sshd
+chmod +x ~/.termux/boot/start-sshd
+```
+
+Termux:Boot runs everything in that folder when Android starts. Step 12 adds the Wi-Fi login script to this file too.
+
+### 9. Teach the laptop the shortcut
+
+The jump is built into OpenSSH. In `~/.ssh/config` on the laptop:
+
+```
+Host phone
+    HostName PHONE_TS_IP
+    User PHONE_USER
+    Port 8022
+
+Host gpu
+    HostName GPU_HOST
+    User GPU_USER
+    ProxyJump phone
+    ServerAliveInterval 30
+    ServerAliveCountMax 6
+
+# For when you are on campus and the phone can take a day off
+Host gpu-direct
+    HostName GPU_HOST
+    User GPU_USER
+    ServerAliveInterval 30
+    ServerAliveCountMax 6
+```
+
+Now `ssh gpu` goes laptop, then phone, then server. The `ServerAlive` lines send a small keepalive every 30 seconds so idle sessions do not silently die.
+
+A gotcha: `ProxyJump phone` belongs under the `gpu` entry. Written under `phone` itself, SSH tries to reach the phone through the phone.
+
+For the server's own password, `ssh-copy-id gpu` can install your key there too, if the server allows key logins. It asks for the password once. Check with whoever runs the server first.
+
+### 10. The moment of truth
+
+```bash
+ssh gpu
+hostname
+nvidia-smi
+```
+
+`nvidia-smi` listed two H100 NVL GPUs, with someone else's 40 GB job already sitting on one. If the GPUs are shared, look before you launch. `CUDA_VISIBLE_DEVICES=1 python train.py` keeps a job on the second one.
+
+Run long jobs inside `tmux`, so a dropped connection does not take the training run with it. Detach with Ctrl+B then D, and reattach with `tmux attach`.
+
+### 11. Tell Android to leave the phone alone
+
+Android's battery management is very good at killing exactly the apps you need. On this Xperia (Android 7):
+
+- **Battery optimization:** set Termux, Termux:Boot and Tailscale to **Don't optimize**.
+- **Stamina mode:** off.
+- **Wi-Fi during sleep:** Settings, Wi-Fi, menu, Advanced, **Keep Wi-Fi on during sleep: Always**.
+- **Always-on VPN:** turn it on for Tailscale. Leave **"Block connections without VPN" off**, or the phone cannot reach the login page it needs to sign in to.
+- **Screen lock:** none. With a PIN or pattern, Termux may not start after a reboot until someone unlocks the phone, and there will not be anyone.
+- **Mobile data:** off, and no SIM needed.
+- **Tailscale key expiry:** disable it for the phone in the Tailscale admin console. Otherwise the phone drops off the network after about six months.
+- **Screen:** let it go dark. SSH does not need a screen, and a screen left on for weeks is how phones start looking like pillows.
+
+### 12. Convince the campus Wi-Fi that the phone is still a student
+
+This is the part that took the most thinking.
+
+**What the login page does.** When you are logged out, any plain web request is redirected to the firewall's login page, with a one-time token in the address. The page is a small HTML form that posts to `/` with four fields:
+
+| Field | What it is |
+| --- | --- |
+| `4Tredir` | Hidden. The page you originally wanted |
+| `magic` | Hidden. A one-time token, different every time |
+| `username` | Your campus username |
+| `password` | Your campus password |
+
+**How the field names were found.** I read the form's source from the login page, using the browser's developer tools, on a device that was showing the login page. Right-click the request, view the response, find the `<form>` block.
+
+A useful discovery: the firewall only serves the login page to devices that are logged out. A `curl` from the already-logged-in laptop got "Empty reply from server". So the script can only read the form while the phone is logged out, which is exactly when it needs it.
+
+**The script.** On the phone, install `curl` and `nano`, then save the login in a private file:
+
+```bash
+pkg install curl nano
+mkdir -p ~/bin
+nano ~/.wifi-creds
+```
+
+The file contains two lines (with your own values):
+
+```
+U='your-username'
+P='your-password'
+```
+
+```bash
+chmod 600 ~/.wifi-creds
+```
+
+Then `~/bin/wifi-keepalive.sh`:
+
+```sh
+#!/data/data/com.termux/files/usr/bin/sh
+. "$HOME/.wifi-creds"
+LOG="$HOME/wifi.log"
+PROBE=http://connectivitycheck.gstatic.com/generate_204
+fails=0
+online() { [ "$(curl -s -m 8 -o /dev/null -w '%{http_code}' "$PROBE")" = 204 ]; }
+login() {
+  url=$(curl -s -m 8 -o /dev/null -w '%{redirect_url}' "$PROBE")
+  [ -n "$url" ] || { echo "$(date) offline, no portal redirect" >> "$LOG"; return 1; }
+  base=$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+).*#\1#')
+  page=$(curl -sk -m 10 "$url")
+  printf '%s' "$page" > "$HOME/portal-last.html"
+  magic=$(printf '%s' "$page" | tr '\n' ' ' | sed -n 's/.*name="magic"[^>]*value="\([^"]*\)".*/\1/p')
+  [ -n "$magic" ] || magic=${url#*\?}
+  redir=$(printf '%s' "$page" | tr '\n' ' ' | sed -n 's/.*name="4Tredir"[^>]*value="\([^"]*\)".*/\1/p')
+  [ -n "$redir" ] || redir="$PROBE"
+  curl -sk -m 10 -o /dev/null -d "4Tredir=$redir" -d "magic=$magic" \
+    --data-urlencode "username=$U" --data-urlencode "password=$P" "$base/"
+  echo "$(date) login attempted" >> "$LOG"
+}
+while true; do
+  if online; then
+    fails=0
+  else
+    login; sleep 5
+    if online; then fails=0; echo "$(date) back online" >> "$LOG"
+    else
+      fails=$((fails+1)); echo "$(date) still offline, fail $fails" >> "$LOG"
+      if [ "$fails" -ge 3 ]; then sleep 1800; fails=0; fi
+    fi
+  fi
+  sleep 120
+done
+```
+
+```bash
+chmod +x ~/bin/wifi-keepalive.sh
+sh -n ~/bin/wifi-keepalive.sh && echo syntax ok
+nohup ~/bin/wifi-keepalive.sh >/dev/null 2>&1 &
+```
+
+**How it behaves**
+
+1. Every two minutes it asks a Google connectivity-check address for a plain "204 No Content". If it gets one, the phone is online and it goes back to sleep.
+2. If not, it follows the redirect to the login page and reads the fresh `magic` and `4Tredir` values from the page.
+3. It posts the form with the saved credentials and checks again.
+4. After three failures in a row it waits 30 minutes, so a wrong field name cannot keep hammering the account until it is locked.
+5. It logs events to `~/wifi.log` and keeps a copy of the last login page in `~/portal-last.html`, so if the form ever changes, the evidence is there.
+
+**Add it to the boot script** so it survives restarts:
+
+```bash
+echo '/data/data/com.termux/files/home/bin/wifi-keepalive.sh >/dev/null 2>&1 &' >> ~/.termux/boot/start-sshd
+```
+
+The boot file now has four lines: the shebang, `termux-wake-lock`, `sshd`, and the keepalive.
+
+**A note about passwords on phones.** The credentials sit in a file only the Termux app can read, but a phone with no screen lock is a phone anyone can pick up. Use a password you do not reuse anywhere else, and tell the IT department when they are back.
+
+### 13. Reboot it on purpose
+
+The best time to find out if it survives a restart is before you are in another city.
+
+1. Restart the phone, unplug the cable, and leave it alone for five minutes.
+2. From the laptop: `ssh phone`, then `cat ~/wifi.log`.
+
+What actually happened on the first try: the phone did not come back. `tailscale status` showed it as offline, and `tailscale ping` timed out. The cause was simple. The reboot killed the login script (it had been started by hand, not from the boot file), so when the campus session ended, the phone sat on Wi-Fi with no internet and no way to say so. The fix was to plug it in again, log in by hand, restart the script, and add the script to the boot file. Which is why that step exists.
+
+## Things that went wrong (and what they turned out to be)
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| `adb devices` showed `unauthorized` | The phone had not approved the laptop's USB debugging key | Unlock, tick "Always allow", tap Allow, replug |
+| scrcpy complained about a "joystick" interface | Harmless notice about gamepad mode | Press Enter, or set `SNAP_LAUNCHER_NOTICE_ENABLED=false` |
+| Tailscale missing from Play Store | Needs Android 8; the phone has Android 7 | Install Tailscale 1.36.1 from APKMirror |
+| `.apkm` file would not install | It is a zip of split APKs | Unzip, then `adb install-multiple` the base, CPU and density pieces |
+| `INSTALL_FAILED_ALREADY_EXISTS` | The first attempt had already worked | Check with `pm list packages` and move on |
+| F-Droid blocked, or a 404 | Campus web filter, and two links pasted into one | Download on the laptop, install with `adb install`, paste links one at a time |
+| `pkg upgrade` kept stopping | dpkg asking about config files | Press Enter for the default each time |
+| SSH refused after `pkill sshd` | The command killed the session it was running in | Restart `sshd` from the phone, or reboot it |
+| Could not paste into the phone | scrcpy clipboard behaviour | Type short commands, then work over SSH |
+| `ssh gpu` would have looped | `ProxyJump phone` placed under the `phone` entry | Move it to the `gpu` entry |
+| SSH hung after a reboot | Phone offline and logged out; login script dead | Plug in, log in, restart the script, put it in the boot file |
+| `curl` to the login page gave "Empty reply" | The firewall only serves the page to logged-out devices | Read the form from another device's developer tools |
+
+## Status
+
+| Piece | State |
+| --- | --- |
+| Laptop to phone over Tailscale and SSH, key login | Working |
+| Phone to GPU server, `nvidia-smi` shows both GPUs | Working |
+| Boot script starts `sshd`, the wake lock and the login script | In place |
+| Auto-login surviving a real session expiry | Written; not yet confirmed |
+| Passphrase on the laptop's SSH key | Recommended |
+| Laptop disk encryption | Not enabled (needs a reinstall) |
+| IT told about the automatic login | To do when the contact returns |
+
+## Security, honestly
+
+- **Permission first.** This is a relay into a campus network. Do it with approval.
+- **Key login only.** The phone has password login off. The laptop key should have a passphrase, because it opens the phone and the server, and anything else it is registered with.
+- **Old software.** Tailscale 1.36.1 is from 2023 and Android 7 no longer gets updates. The phone is reachable only through the private Tailscale network, which keeps that risk small, but it is not zero.
+- **Credentials on the phone.** The campus login is stored on a phone with no screen lock. Use a password that exists nowhere else.
+- **Unattended battery.** An old lithium battery on a charger for weeks can swell. Put the phone on a hard, open surface, and stop using it if the case starts to bulge.
+- **No public details.** A public write-up should leave out the firewall's address, the server's address and name, usernames and VPN addresses. This one does.
+
+## Why not the other ways
+
+| Option | Why not |
+| --- | --- |
+| Make the phone a Tailscale exit node | Only SSH needs to pass. Tailscale also warns that Android exit nodes run in userspace and can be slow |
+| Wipe Android and install Linux (postmarketOS) | Depends on the exact phone model, needs an unlockable bootloader, and a failed flash can leave a very expensive brick |
+| Termux on the existing Android | Chosen. Nothing is wiped, it runs a real SSH server and scripts, and USB recovery always works |
+
+## What this shows
+
+Reusing old hardware, SSH jump hosts, mesh VPNs, captive portals and how they actually work, Android's battery and version limits, scripting for self-recovery, and the value of testing a restart before relying on a system.
+
+*Tools used: Tailscale, Termux, Termux:Boot, scrcpy, adb, OpenSSH, F-Droid and APKMirror.*
+
+## The one thing no script can fix
+
+Everything above is built so that nobody needs to touch the phone: it reconnects by itself, logs itself in, restarts after a crash and quietly relays your SSH sessions at three in the morning.
+
+It has one weakness, and it is not a bug.
+
+If the hostel's power goes out, there is nothing you can do.
+
+The battery will carry the phone for a while. Then it will not. When the power comes back, many phones stay off until somebody presses a button, and that somebody is you, in another city, with a laptop and a very patient GPU server.
+
+No script, no VPN, no clever config file argues with a power cut. You can plan for a lot. You cannot plan for the grid.
+
+:(
