@@ -54,7 +54,7 @@ function NoteList({ q, current, onOpen, phone }) {
 function NoteBody({ note, onOpen, resume }) {
   const { Body } = note;
   return (
-    <article className="note" aria-labelledby={`note-${note.id}`}>
+    <article className={note.post ? 'note note-wide' : 'note'} aria-labelledby={`note-${note.id}`}>
       <p className="note-meta">{note.meta}</p>
       <h1 id={`note-${note.id}`} className="note-title">
         <span aria-hidden="true">{note.emoji}</span> {note.title}

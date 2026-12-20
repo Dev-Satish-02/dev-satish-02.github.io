@@ -8,7 +8,7 @@ import remarkMdxImages from 'remark-mdx-images';
 export default defineConfig({
   base: '/',
   // remark-gfm: tables, strikethrough; remark-mdx-images: `![](./img.png)` next to the post just works
-  plugins: [mdx({ remarkPlugins: [remarkGfm, remarkMdxImages] }), react(), tailwindcss()],
+  plugins: [mdx({ providerImportSource: '@mdx-js/react', remarkPlugins: [remarkGfm, remarkMdxImages] }), react(), tailwindcss()],
   // three.js + three-vrm live in their own lazily-loaded chunk (~210 KB gzipped)
   build: { chunkSizeWarningLimit: 900 },
 });
