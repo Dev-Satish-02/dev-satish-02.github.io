@@ -275,6 +275,14 @@ export const PROJECTS = [
       { label: 'GitHub', href: 'https://github.com/Dev-Satish-02/readmebot' },
     ],
   },
+  {
+    name: 'Heyy Buddy',
+    kind: 'Personal project',
+    blurb: 'A personal AI assistant that does small jobs for you and asks before it sends, submits or books. In private testing.',
+    metric: 'In private testing',
+    stack: ['Claude', 'Telegram', 'Python'],
+    links: [{ label: 'Live', href: 'https://heyybuddy.tech/' }],
+  },
 ];
 
 // The npm package GitHub's Packages tab shows, with live download counts.
